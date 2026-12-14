@@ -16,7 +16,7 @@ jobs:
         run: |
           pip install requests -q
           python3 - <<'PYEOF'
-          import requests, sys
+          import requests, sys, time
           from datetime import datetime
           from zoneinfo import ZoneInfo
       
@@ -27,24 +27,40 @@ jobs:
           CODES = ["2222", "3333", "4444", "5555"]
           NOTA  = "Keepalive automatico"
 
+          RETRY_CODES = {408, 429, 500, 502, 503, 504, 520, 521, 522, 523, 524, 525, 526}
+
+          def call(method, t, **kw):
+              # Reintenta ante errores transitorios de Supabase/Cloudflare (p.ej. 526)
+              espera = [5, 15, 30, 60]
+              for i in range(len(espera) + 1):
+                  try:
+                      r = requests.request(method, f"{URL}/rest/v1/{t}", timeout=20, **kw)
+                      if r.status_code in RETRY_CODES and i < len(espera):
+                          print(f"  ! HTTP {r.status_code} en {method} {t}; reintento {i+1}/{len(espera)} en {espera[i]}s")
+                          time.sleep(espera[i])
+                          continue
+                      r.raise_for_status()
+                      return r
+                  except (requests.ConnectionError, requests.Timeout) as e:
+                      if i < len(espera):
+                          print(f"  ! {type(e).__name__} en {method} {t}; reintento {i+1}/{len(espera)} en {espera[i]}s")
+                          time.sleep(espera[i])
+                          continue
+                      raise
+
           def rest_get(t, p=None):
-              r = requests.get(f"{URL}/rest/v1/{t}", params=p, headers=H, timeout=15)
-              r.raise_for_status()
-              return r.json()
+              return call("GET", t, params=p, headers=H).json()
 
           def rest_post(t, d, ret=True):
               h = {**H, "Prefer": "return=representation"} if ret else H
-              r = requests.post(f"{URL}/rest/v1/{t}", json=d, headers=h, timeout=15)
-              r.raise_for_status()
+              r = call("POST", t, json=d, headers=h)
               return r.json() if ret else None
 
           def rest_patch(t, p, d):
-              r = requests.patch(f"{URL}/rest/v1/{t}", params=p, json=d, headers=H, timeout=15)
-              r.raise_for_status()
+              call("PATCH", t, params=p, json=d, headers=H)
 
           def rest_delete(t, p):
-              r = requests.delete(f"{URL}/rest/v1/{t}", params=p, headers=H, timeout=15)
-              r.raise_for_status()
+              call("DELETE", t, params=p, headers=H)
 
           # 1. Borrar registros keepalive anteriores
           print("=== Limpiando registros anteriores ===")
